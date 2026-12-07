@@ -72,10 +72,17 @@
         const discordSdk = new DiscordSDK(clientId);
         await discordSdk.ready();
         roomId = discordSdk.instanceId || roomId;
-        addNotice("✅ Discord Desktop SDK connected!");
+        await discordSdk.commands.authorize({
+          client_id: clientId,
+          response_type: "code",
+          state: "",
+          prompt: "none",
+          scope: ["identify", "rpc.voice.read"]
+        });
+        addNotice("✅ Discord Authorized & SDK Connected!");
       }
     } catch (e) {
-      addNotice("SDK Note: " + e.message);
+      addNotice("SDK Note: " + (e.message || JSON.stringify(e)));
     }
 
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -156,3 +163,4 @@
   </script>
 </body>
 </html>
+
