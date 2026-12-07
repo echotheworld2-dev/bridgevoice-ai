@@ -1,9 +1,8 @@
 import os
 import json
 import base64
-import urllib.request
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, FileResponse
 from google import genai
 from google.genai import types
 
@@ -13,11 +12,10 @@ rooms: dict[str, list[WebSocket]] = {}
 
 @app.get("/discord-sdk.js")
 async def get_discord_sdk():
-    sdk_url = "https://esm.sh"
-    req = urllib.request.Request(sdk_url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=10) as resp:
-        js_code = resp.read().decode("utf-8")
-    return Response(content=js_code, media_type="application/javascript")
+    sdk_path = "node_modules/@discord/embedded-app-sdk/output/index.mjs"
+    if os.path.exists(sdk_path):
+        return FileResponse(sdk_path, media_type="application/javascript")
+    return FileResponse("node_modules/@discord/embedded-app-sdk/output/index.js", media_type="application/javascript")
 
 @app.get("/")
 async def home():
@@ -58,3 +56,4 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str):
     except WebSocketDisconnect:
         if websocket in rooms.get(room_id, []):
             rooms[room_id].remove(websocket)
+
