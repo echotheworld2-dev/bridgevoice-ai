@@ -68,7 +68,7 @@
 
     try {
       if (window.parent !== window) {
-        const { DiscordSDK } = await import("/discord-sdk.js");
+        const { DiscordSDK } = await import("/discord-sdk/index.mjs");
         const discordSdk = new DiscordSDK(clientId);
         await discordSdk.ready();
         roomId = discordSdk.instanceId || roomId;
