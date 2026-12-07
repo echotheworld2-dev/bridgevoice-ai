@@ -2,7 +2,8 @@ import os
 import json
 import base64
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, FileResponse
+from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from google import genai
 from google.genai import types
 
@@ -10,12 +11,10 @@ app = FastAPI()
 client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY", ""))
 rooms: dict[str, list[WebSocket]] = {}
 
-@app.get("/discord-sdk.js")
-async def get_discord_sdk():
-    sdk_path = "node_modules/@discord/embedded-app-sdk/output/index.mjs"
-    if os.path.exists(sdk_path):
-        return FileResponse(sdk_path, media_type="application/javascript")
-    return FileResponse("node_modules/@discord/embedded-app-sdk/output/index.js", media_type="application/javascript")
+# Serve the entire compiled Discord SDK folder so relative imports (./Discord.mjs) resolve cleanly!
+sdk_dir = "node_modules/@discord/embedded-app-sdk/output"
+if os.path.exists(sdk_dir):
+    app.mount("/discord-sdk", StaticFiles(directory=sdk_dir), name="discord-sdk")
 
 @app.get("/")
 async def home():
@@ -56,4 +55,3 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str):
     except WebSocketDisconnect:
         if websocket in rooms.get(room_id, []):
             rooms[room_id].remove(websocket)
-
