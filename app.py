@@ -8,7 +8,6 @@ from google.genai import types
 
 app = FastAPI()
 client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY", ""))
-DISCORD_CLIENT_ID = os.environ.get("DISCORD_CLIENT_ID", "")
 
 rooms: dict[str, list[WebSocket]] = {}
 
@@ -26,7 +25,7 @@ HTML_PAGE = """
     .title { font-size: 1.2rem; font-weight: 800; color: #5865f2; }
     .badge { background: #2b2d31; color: #23a55a; font-size: 0.78rem; padding: 4px 8px; border-radius: 6px; font-weight: 700; }
     .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-    select, button { padding: 8px 12px; border-radius: 8px; border: 1px solid #3f4147; background: #2b2d31; color: white; font-size: 0.9rem; }
+    select, button, input { padding: 8px 12px; border-radius: 8px; border: 1px solid #3f4147; background: #2b2d31; color: white; font-size: 0.9rem; }
     button { background: #5865f2; border: none; font-weight: 700; cursor: pointer; }
     button.active { background: #da373c; }
     #feed { flex: 1; overflow-y: auto; padding: 14px 0; display: flex; flex-direction: column; gap: 10px; }
@@ -34,6 +33,8 @@ HTML_PAGE = """
     .speaker { font-size: 0.78rem; color: #b5bac1; font-weight: 700; margin-bottom: 3px; }
     .translated { font-size: 1.1rem; font-weight: 600; color: #ffffff; }
     .original { font-size: 0.82rem; color: #949ba4; margin-top: 3px; font-style: italic; }
+    .chatbar { display: flex; gap: 8px; border-top: 1px solid #313338; padding-top: 10px; }
+    .chatbar input { flex: 1; }
   </style>
 </head>
 <body>
@@ -53,10 +54,14 @@ HTML_PAGE = """
         <option value="Spanish">Translate → 🇪🇸 Spanish</option>
         <option value="Portuguese">Translate → 🇧🇷 Portuguese</option>
       </select>
-      <button id="micBtn">🎤 Start Live Mic</button>
+      <button id="micBtn" type="button">🎤 Start Live Mic</button>
     </div>
   </div>
-  <div id="feed"><div class="original">Press "Start Live Mic" and speak—captions translate every 4 seconds for everyone in your party!</div></div>
+  <div id="feed"><div class="original">Speak into your mic OR type below—live translated subtitles appear here for everyone in your party!</div></div>
+  <div class="chatbar">
+    <input id="textInput" placeholder="Type a message to translate live..." onkeydown="if(event.key==='Enter') sendText()" />
+    <button type="button" onclick="sendText()">Send</button>
+  </div>
 
   <script>
     const roomId = new URLSearchParams(location.search).get("instance_id") || "discord-party-room";
@@ -66,6 +71,15 @@ HTML_PAGE = """
     const feed = document.getElementById("feed");
     const statusBadge = document.getElementById("statusBadge");
     const micBtn = document.getElementById("micBtn");
+
+    function addNotice(msg, isError = false) {
+      const div = document.createElement("div");
+      div.className = "original";
+      if (isError) div.style.color = "#f23f43";
+      div.textContent = msg;
+      feed.appendChild(div);
+      feed.scrollTop = feed.scrollHeight;
+    }
 
     ws.onopen = () => { statusBadge.textContent = "● Party Connected"; };
     ws.onclose = () => { statusBadge.textContent = "● Reconnecting..."; statusBadge.style.color = "#f0b232"; };
@@ -78,6 +92,18 @@ HTML_PAGE = """
       feed.appendChild(div);
       feed.scrollTop = feed.scrollHeight;
     };
+
+    function sendText() {
+      const inp = document.getElementById("textInput");
+      const txt = inp.value.trim();
+      if (!txt || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({
+        user: displayName,
+        text: txt,
+        target_lang: document.getElementById("targetLang").value
+      }));
+      inp.value = "";
+    }
 
     let isRecording = false;
     let stream = null;
@@ -111,16 +137,21 @@ HTML_PAGE = """
 
     micBtn.addEventListener("click", async () => {
       if (!isRecording) {
+        addNotice("Requesting microphone access...");
         try {
+          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            throw new Error("Discord blocked browser mic access in this iframe. Open your Render URL directly in Chrome to test mic, or use the text box below!");
+          }
           stream = await navigator.mediaDevices.getUserMedia({ audio: true });
           isRecording = true;
           micBtn.textContent = "⏹ Stop Mic";
           micBtn.classList.add("active");
           statusBadge.textContent = "🔴 Listening...";
+          addNotice("✅ Microphone active! Speak now...");
           recordChunk();
           loopTimer = setInterval(recordChunk, 4000);
         } catch (err) {
-          alert("Microphone blocked! Please allow mic permissions in Discord / Browser settings: " + err.message);
+          addNotice("⚠️ Mic notice: " + err.message, true);
         }
       } else {
         isRecording = false;
@@ -129,6 +160,7 @@ HTML_PAGE = """
         micBtn.textContent = "🎤 Start Live Mic";
         micBtn.classList.remove("active");
         statusBadge.textContent = "● Party Connected";
+        addNotice("Microphone stopped.");
       }
     });
   </script>
@@ -148,31 +180,39 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str):
         while True:
             raw = await websocket.receive_text()
             msg = json.loads(raw)
-            audio_bytes = base64.b64decode(msg["audio"])
-            prompt = (
-                f"Listen to this short {msg['spoken_lang']} voice clip. "
-                f"If there is no clear speech or only background silence, reply strictly with SILENCE. "
-                f"Otherwise, respond ONLY with valid JSON: {{\"original\": \"exact transcription\", \"translated\": \"natural translation in {msg['target_lang']}\"}}"
-            )
-            res = client.models.generate_content(
-                model="gemini-3.5-flash-lite",
-                contents=[
-                    types.Part.from_bytes(data=audio_bytes, mime_type=msg["mime"]),
-                    prompt
-                ]
-            )
-            txt = res.text.strip()
-            if "SILENCE" not in txt.upper() and "{" in txt:
-                parsed = json.loads(txt[txt.find("{"):txt.rfind("}") + 1])
+            if "text" in msg:
+                prompt = f"Translate this casual party chat line naturally into {msg['target_lang']} (output ONLY the translation):\n{msg['text']}"
+                res = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt)
                 payload = json.dumps({
                     "user": msg["user"],
-                    "original": parsed["original"],
-                    "translated": parsed["translated"],
+                    "original": msg["text"],
+                    "translated": res.text.strip(),
                     "target_lang": msg["target_lang"]
                 })
                 for conn in rooms.get(room_id, []):
                     await conn.send_text(payload)
+            elif "audio" in msg:
+                audio_bytes = base64.b64decode(msg["audio"])
+                prompt = (
+                    f"Listen to this short {msg['spoken_lang']} voice clip. "
+                    f"If there is no clear speech or only background silence, reply strictly with SILENCE. "
+                    f"Otherwise, respond ONLY with valid JSON: {{\"original\": \"exact transcription\", \"translated\": \"natural translation in {msg['target_lang']}\"}}"
+                )
+                res = client.models.generate_content(
+                    model="gemini-3.5-flash-lite",
+                    contents=[types.Part.from_bytes(data=audio_bytes, mime_type=msg["mime"]), prompt]
+                )
+                txt = res.text.strip()
+                if "SILENCE" not in txt.upper() and "{" in txt:
+                    parsed = json.loads(txt[txt.find("{"):txt.rfind("}") + 1])
+                    payload = json.dumps({
+                        "user": msg["user"],
+                        "original": parsed["original"],
+                        "translated": parsed["translated"],
+                        "target_lang": msg["target_lang"]
+                    })
+                    for conn in rooms.get(room_id, []):
+                        await conn.send_text(payload)
     except WebSocketDisconnect:
         if websocket in rooms.get(room_id, []):
             rooms[room_id].remove(websocket)
-
